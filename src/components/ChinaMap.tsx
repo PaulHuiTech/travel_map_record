@@ -28,6 +28,7 @@ interface ChinaMapProps {
   mapLevel: MapLevel;
   colorStrategy: ColorStrategy;
   showLabels: boolean;
+  showCityDots: boolean;
   provincesGeo: unknown;
   citiesGeo: unknown;
   regions: ProvinceInfo[];
@@ -54,6 +55,36 @@ interface RegionVisualSummary {
 const DEFAULT_CENTER: [number, number] = [104.2, 35.8];
 const DEFAULT_ZOOM = 1.22;
 
+function readMapView(chart: echarts.ECharts): {
+  target: 'geo' | 'series';
+  zoom: number;
+} {
+  const opt = chart.getOption() as {
+    geo?: Array<{ zoom?: number }>;
+    series?: Array<{ zoom?: number }>;
+  };
+  const geoZoom = opt.geo?.[0]?.zoom;
+  if (typeof geoZoom === 'number') {
+    return { target: 'geo', zoom: geoZoom };
+  }
+  return { target: 'series', zoom: opt.series?.[0]?.zoom ?? DEFAULT_ZOOM };
+}
+
+function applyMapView(
+  chart: echarts.ECharts,
+  target: 'geo' | 'series',
+  zoom: number,
+  center?: [number, number]
+) {
+  const patch: Record<string, unknown> = { zoom };
+  if (center) patch.center = center;
+  if (target === 'geo') {
+    chart.setOption({ geo: [{ id: 'travel-geo', ...patch }] });
+    return;
+  }
+  chart.setOption({ series: [{ id: 'travel-map', ...patch }] });
+}
+
 function escapeHtml(str: string): string {
   return str
     .replace(/&/g, '&amp;')
@@ -67,6 +98,7 @@ export const ChinaMap = forwardRef<ChinaMapHandle, ChinaMapProps>(function China
     mapLevel,
     colorStrategy,
     showLabels,
+    showCityDots,
     provincesGeo,
     citiesGeo,
     regions,
@@ -196,6 +228,42 @@ export const ChinaMap = forwardRef<ChinaMapHandle, ChinaMapProps>(function China
 
   const summaryMapRef = useRef(summaryMap);
   summaryMapRef.current = summaryMap;
+  const cityMapRef = useRef(cityMap);
+  cityMapRef.current = cityMap;
+
+  const cityMarkers = useMemo(() => {
+    if (mapLevel !== 'province') return [];
+    const sorted = sortRecordsByDateDesc(records);
+    const counts = new Map<string, number>();
+    for (const record of records) {
+      counts.set(record.cityCode, (counts.get(record.cityCode) ?? 0) + 1);
+    }
+    const seen = new Set<string>();
+    const markers: Array<{
+      code: string;
+      name: string;
+      provinceName: string;
+      color: string;
+      count: number;
+      center: [number, number];
+    }> = [];
+    for (const record of sorted) {
+      if (seen.has(record.cityCode)) continue;
+      seen.add(record.cityCode);
+      const city = cityMap.get(record.cityCode);
+      if (!city?.center) continue;
+      const count = counts.get(record.cityCode) ?? 1;
+      markers.push({
+        code: record.cityCode,
+        name: city.name,
+        provinceName: city.provinceName,
+        color: colorStrategy === 'frequency' ? getFrequencyColor(count) : record.color,
+        count,
+        center: city.center,
+      });
+    }
+    return markers;
+  }, [mapLevel, colorStrategy, records, cityMap]);
 
   // Register maps & initialize ECharts instance once
   useEffect(() => {
@@ -214,6 +282,19 @@ export const ChinaMap = forwardRef<ChinaMapHandle, ChinaMapProps>(function China
     chart.on('click', (params) => {
       const code = String(params.name ?? '');
       if (!code || code === '100000_JD') return;
+      if (params.seriesType === 'scatter') {
+        const city = cityMapRef.current.get(code);
+        if (!city) return;
+        onSelectRegionRef.current({
+          level: 'city',
+          code: city.code,
+          name: city.name,
+          provinceCode: city.provinceCode,
+          provinceName: city.provinceName,
+          center: city.center,
+        });
+        return;
+      }
       const summary = summaryMapRef.current.get(code);
       if (!summary) return;
       const isProvMode = mapLevelRef.current === 'province';
@@ -337,32 +418,94 @@ export const ChinaMap = forwardRef<ChinaMapHandle, ChinaMapProps>(function China
       },
     });
 
-    const seriesConfig: Record<string, unknown> = {
-      id: 'travel-map',
-      name: '旅行足迹',
-      type: 'map',
-      map: mapName,
-      nameProperty: 'code',
-      roam: true,
-      scaleLimit: { min: 0.85, max: 14 },
-      selectedMode: false,
-      layoutCenter: ['50%', '53%'],
-      layoutSize: '96%',
-      labelLayout: {
-        hideOverlap: true,
-      },
-      itemStyle: {
-        areaColor: '#ffffff',
-        borderColor: mapLevel === 'city' ? '#cbd5e1' : '#94a3b8',
-        borderWidth: mapLevel === 'city' ? 0.65 : 0.9,
-      },
-      data: seriesData,
-    };
+    const useProvinceGeo = mapLevel === 'province';
+    const useCityDots = useProvinceGeo && showCityDots;
+    const seriesConfig: Record<string, unknown> | undefined = useProvinceGeo
+      ? undefined
+      : {
+          id: 'travel-map',
+          name: '旅行足迹',
+          type: 'map',
+          map: mapName,
+          nameProperty: 'code',
+          roam: true,
+          scaleLimit: { min: 0.85, max: 14 },
+          selectedMode: false,
+          layoutCenter: ['50%', '53%'],
+          layoutSize: '96%',
+          labelLayout: {
+            hideOverlap: true,
+          },
+          itemStyle: {
+            areaColor: '#ffffff',
+            borderColor: '#cbd5e1',
+            borderWidth: 0.65,
+          },
+          data: seriesData,
+        };
+
+    const geoConfig: Record<string, unknown> | undefined = useProvinceGeo
+      ? {
+          id: 'travel-geo',
+          map: mapName,
+          nameProperty: 'code',
+          roam: true,
+          selectedMode: false,
+          scaleLimit: { min: 0.85, max: 14 },
+          layoutCenter: ['50%', '53%'],
+          layoutSize: '96%',
+          itemStyle: {
+            areaColor: '#ffffff',
+            borderColor: '#94a3b8',
+            borderWidth: 0.9,
+          },
+          label: { show: false },
+          regions: seriesData,
+        }
+      : undefined;
 
     if (mapChanged) {
-      seriesConfig.center = DEFAULT_CENTER;
-      seriesConfig.zoom = DEFAULT_ZOOM;
+      if (geoConfig) {
+        geoConfig.center = DEFAULT_CENTER;
+        geoConfig.zoom = DEFAULT_ZOOM;
+      } else if (seriesConfig) {
+        seriesConfig.center = DEFAULT_CENTER;
+        seriesConfig.zoom = DEFAULT_ZOOM;
+      }
     }
+
+    const selectedCityCode =
+      selectedRegion?.level === 'city' ? selectedRegion.code : null;
+    const dotSeries: Record<string, unknown> | undefined = useCityDots
+      ? {
+          id: 'city-dots',
+          name: '已点亮城市',
+          type: 'scatter',
+          coordinateSystem: 'geo',
+          geoIndex: 0,
+          z: 10,
+          symbol: 'circle',
+          cursor: 'pointer',
+          data: cityMarkers.map((marker) => ({
+            name: marker.code,
+            value: marker.center,
+            cityName: marker.name,
+            provinceName: marker.provinceName,
+            visitCount: marker.count,
+            symbolSize: selectedCityCode === marker.code ? 9 : 6,
+            itemStyle: {
+              color: marker.color,
+              borderColor: selectedCityCode === marker.code ? '#0f172a' : '#ffffff',
+              borderWidth: selectedCityCode === marker.code ? 1.4 : 1,
+              shadowBlur: 2,
+              shadowColor: 'rgba(15, 23, 42, 0.18)',
+            },
+          })),
+          emphasis: {
+            scale: 1.35,
+          },
+        }
+      : undefined;
 
     const option: echarts.EChartsOption = {
       animationDurationUpdate: 280,
@@ -380,7 +523,28 @@ export const ChinaMap = forwardRef<ChinaMapHandle, ChinaMapProps>(function China
         extraCssText:
           'box-shadow: 0 10px 28px rgba(15, 23, 42, 0.12); border-radius: 10px; max-width: 280px; white-space: normal;',
         formatter: (params: unknown) => {
-          const p = params as { name?: string };
+          const p = params as {
+            seriesType?: string;
+            name?: string;
+            data?: {
+              cityName?: string;
+              provinceName?: string;
+              visitCount?: number;
+              itemStyle?: { color?: string };
+            };
+          };
+          if (p.seriesType === 'scatter' && p.data?.cityName) {
+            const dotColor = p.data.itemStyle?.color ?? '#10b981';
+            return `
+              <div>
+                <div style="font-size:14px;font-weight:700;color:#0f172a;">${escapeHtml(p.data.cityName)}<span style="color:#64748b;font-weight:400;margin-left:6px;">${escapeHtml(p.data.provinceName ?? '')}</span></div>
+                <div style="display:flex;align-items:center;gap:6px;margin-top:4px;color:#059669;font-size:12px;font-weight:600;">
+                  <span style="width:8px;height:8px;border-radius:50%;background:${escapeHtml(dotColor)};"></span>
+                  已点亮 ${p.data.visitCount ?? 1} 次
+                </div>
+              </div>
+            `;
+          }
           const code = String(p.name ?? '');
           if (!code || code === '100000_JD') return '';
           const s = summaryMapRef.current.get(code);
@@ -447,11 +611,15 @@ export const ChinaMap = forwardRef<ChinaMapHandle, ChinaMapProps>(function China
           `;
         },
       },
-      series: [seriesConfig as echarts.SeriesOption],
+      geo: geoConfig as echarts.GeoComponentOption | undefined,
+      series: [
+        ...(seriesConfig ? [seriesConfig as echarts.SeriesOption] : []),
+        ...(dotSeries ? [dotSeries as echarts.SeriesOption] : []),
+      ],
     };
 
-    chart.setOption(option, mapChanged);
-  }, [mapLevel, showLabels, summaryMap, selectedRegion, regions.length, cityMap]);
+    chart.setOption(option, mapChanged ? { notMerge: true } : { replaceMerge: ['series'] });
+  }, [mapLevel, showLabels, showCityDots, summaryMap, selectedRegion, regions.length, cityMap, cityMarkers]);
 
   useImperativeHandle(
     ref,
@@ -459,34 +627,28 @@ export const ChinaMap = forwardRef<ChinaMapHandle, ChinaMapProps>(function China
       zoomIn: () => {
         const chart = chartRef.current;
         if (!chart) return;
-        const opt = chart.getOption() as { series?: Array<{ zoom?: number }> };
-        const currentZoom = opt.series?.[0]?.zoom ?? DEFAULT_ZOOM;
-        chart.setOption({
-          series: [{ id: 'travel-map', zoom: Math.min(12, currentZoom * 1.35) }],
-        });
+        const view = readMapView(chart);
+        const zoom = Math.min(12, view.zoom * 1.35);
+        applyMapView(chart, view.target, zoom);
       },
       zoomOut: () => {
         const chart = chartRef.current;
         if (!chart) return;
-        const opt = chart.getOption() as { series?: Array<{ zoom?: number }> };
-        const currentZoom = opt.series?.[0]?.zoom ?? DEFAULT_ZOOM;
-        chart.setOption({
-          series: [{ id: 'travel-map', zoom: Math.max(0.85, currentZoom / 1.35) }],
-        });
+        const view = readMapView(chart);
+        const zoom = Math.max(0.85, view.zoom / 1.35);
+        applyMapView(chart, view.target, zoom);
       },
       resetView: () => {
         const chart = chartRef.current;
         if (!chart) return;
-        chart.setOption({
-          series: [{ id: 'travel-map', center: DEFAULT_CENTER, zoom: DEFAULT_ZOOM }],
-        });
+        const view = readMapView(chart);
+        applyMapView(chart, view.target, DEFAULT_ZOOM, DEFAULT_CENTER);
       },
       focusRegion: (center: [number, number], zoom = 3.2) => {
         const chart = chartRef.current;
         if (!chart) return;
-        chart.setOption({
-          series: [{ id: 'travel-map', center, zoom }],
-        });
+        const view = readMapView(chart);
+        applyMapView(chart, view.target, zoom, center);
       },
       exportPng: (fileName) => {
         const chart = chartRef.current;

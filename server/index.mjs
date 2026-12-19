@@ -165,20 +165,26 @@ function isValidRecord(item) {
     record.cityCode.length > 0 &&
     typeof record.cityName === 'string' &&
     record.cityName.length > 0;
+  const placeOk =
+    record.scope === 'world'
+      ? typeof record.countryCode === 'string' &&
+        record.countryCode.length > 0 &&
+        typeof record.countryName === 'string' &&
+        record.countryName.length > 0
+      : typeof record.provinceCode === 'string' && typeof record.provinceName === 'string';
   return (
     typeof record.id === 'string' &&
     record.id.length > 0 &&
     record.id.length <= 80 &&
     record.level === 'city' &&
-    typeof record.provinceCode === 'string' &&
-    typeof record.provinceName === 'string' &&
     typeof record.visitDate === 'string' &&
     typeof record.color === 'string' &&
     /^#[0-9a-fA-F]{6}$/.test(record.color) &&
     precisionOk &&
     noteOk &&
     endOk &&
-    cityOk
+    cityOk &&
+    placeOk
   );
 }
 

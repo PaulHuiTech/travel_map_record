@@ -1,9 +1,11 @@
 import { Calendar, Edit3, Layers, MapPin, Trash2, X } from 'lucide-react';
-import type { MapLevel, SelectedRegion, TravelRecord } from '../types';
+import type { MapLevel, MapScope, SelectedRegion, TravelRecord } from '../types';
 import { formatVisitDateRange, sortRecordsByDateDesc } from '../utils/date';
+import { CHINA_COUNTRY_CODE, getRecordCountryCode, isChinaRecord } from '../utils/records';
 
 interface RegionDetailProps {
   region: SelectedRegion;
+  mapScope: MapScope;
   mapLevel: MapLevel;
   records: TravelRecord[];
   onClose: () => void;
@@ -14,6 +16,7 @@ interface RegionDetailProps {
 
 export function RegionDetail({
   region,
+  mapScope,
   mapLevel,
   records,
   onClose,
@@ -23,14 +26,19 @@ export function RegionDetail({
 }: RegionDetailProps) {
   const matched = sortRecordsByDateDesc(
     records.filter((r) => {
+      if (region.level === 'country') {
+        return getRecordCountryCode(r) === (region.countryCode || region.code);
+      }
       if (region.level === 'province') {
-        return r.provinceCode === region.provinceCode;
+        return isChinaRecord(r) && r.provinceCode === region.provinceCode;
       }
       return r.cityCode === region.code;
     })
   );
 
   const visitedCities = Array.from(new Set(matched.map((r) => r.cityName)));
+  const badge =
+    region.level === 'city' ? '市级' : region.level === 'country' ? '国家/地区' : '省级';
 
   return (
     <div className="region-detail-card">
@@ -40,11 +48,11 @@ export function RegionDetail({
             <MapPin size={16} className="accent-icon" />
             <h3>{region.name}</h3>
             <span className={`mini-badge ${region.level}`}>
-              {region.level === 'city' ? '市级' : '省级'}
+              {badge}
             </span>
           </div>
           {region.level === 'city' && region.provinceName !== region.name && (
-            <div className="region-detail-sub">{region.provinceName}</div>
+            <div className="region-detail-sub">{region.countryName || region.provinceName}</div>
           )}
         </div>
         <button type="button" className="icon-btn-subtle" onClick={onClose} title="取消选中">
@@ -52,9 +60,11 @@ export function RegionDetail({
         </button>
       </div>
 
-      {region.level === 'province' && visitedCities.length > 0 && (
+      {(region.level === 'province' || region.level === 'country') && visitedCities.length > 0 && (
         <div className="visited-cities-chips">
-          <span className="chips-label">省内已点亮城市（{visitedCities.length}）：</span>
+          <span className="chips-label">
+            {region.level === 'country' ? '境内已点亮城市' : '省内已点亮城市'}（{visitedCities.length}）：
+          </span>
           <div className="chips-wrap">
             {visitedCities.map((name) => (
               <span key={name} className="city-chip">
@@ -65,7 +75,7 @@ export function RegionDetail({
         </div>
       )}
 
-      {mapLevel === 'province' && (
+      {mapScope === 'china' && mapLevel === 'province' && (
         <button
           type="button"
           className="drilldown-link"
@@ -73,6 +83,17 @@ export function RegionDetail({
         >
           <Layers size={13} />
           <span>切换到市级地图查看该省各市</span>
+        </button>
+      )}
+
+      {mapScope === 'world' && region.level === 'country' && region.code === CHINA_COUNTRY_CODE && (
+        <button
+          type="button"
+          className="drilldown-link"
+          onClick={onSwitchToCityView}
+        >
+          <Layers size={13} />
+          <span>切换到中国地图查看各省市</span>
         </button>
       )}
 
@@ -98,7 +119,7 @@ export function RegionDetail({
                       <Calendar size={12} />
                       {formatVisitDateRange(rec)}
                     </span>
-                    {region.level === 'province' && rec.cityName && (
+                    {(region.level === 'province' || region.level === 'country') && rec.cityName && (
                       <span className="record-subplace">{rec.cityName}</span>
                     )}
                   </div>

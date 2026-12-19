@@ -40,6 +40,7 @@ export function RecordList({
       return (
         r.provinceName.toLowerCase().includes(q) ||
         r.cityName.toLowerCase().includes(q) ||
+        (r.countryName?.toLowerCase().includes(q) ?? false) ||
         (r.note?.toLowerCase().includes(q) ?? false) ||
         r.visitDate.includes(q)
       );
@@ -81,7 +82,7 @@ export function RecordList({
           <input
             type="text"
             className="text-input"
-            placeholder="搜索城市、省份、年份或备注..."
+            placeholder="搜索城市、省份、国家、年份或备注..."
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
@@ -114,7 +115,11 @@ export function RecordList({
                 {list.map((rec) => {
                   const title = rec.cityName;
                   const sub =
-                    rec.cityName !== rec.provinceName ? rec.provinceName : null;
+                    rec.scope === 'world'
+                      ? rec.countryName || rec.provinceName
+                      : rec.cityName !== rec.provinceName
+                        ? rec.provinceName
+                        : null;
 
                   return (
                     <div

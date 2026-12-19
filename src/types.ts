@@ -1,3 +1,5 @@
+export type MapScope = 'china' | 'world';
+
 export type MapLevel = 'province' | 'city';
 
 export type ColorStrategy = 'custom' | 'frequency';
@@ -22,9 +24,32 @@ export interface ProvinceInfo {
   cities: CityInfo[];
 }
 
+export interface WorldCityInfo {
+  code: string;
+  name: string;
+  shortName: string;
+  nameEn: string;
+  countryCode: string;
+  countryName: string;
+  center: [number, number] | null;
+}
+
+export interface WorldCountryInfo {
+  code: string;
+  name: string;
+  shortName: string;
+  nameEn: string;
+  iso2: string;
+  center: [number, number] | null;
+  cities: WorldCityInfo[];
+}
+
 export interface TravelRecord {
   id: string;
   level: 'city';
+  scope?: 'china' | 'world';
+  countryCode?: string;
+  countryName?: string;
   provinceCode: string;
   provinceName: string;
   cityCode: string;
@@ -38,10 +63,12 @@ export interface TravelRecord {
 }
 
 export interface SelectedRegion {
-  level: MapLevel;
+  level: MapLevel | 'country';
   code: string;
   name: string;
   provinceCode: string;
   provinceName: string;
+  countryCode?: string;
+  countryName?: string;
   center: [number, number] | null;
 }

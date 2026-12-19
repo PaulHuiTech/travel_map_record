@@ -762,6 +762,26 @@ textarea {
   color: #b45309;
 }
 
+.mini-badge.country {
+  background: #ede9fe;
+  color: #6d28d9;
+}
+
+.scope-switcher {
+  display: inline-flex;
+  background: #e2e8f0;
+  padding: 3px;
+  border-radius: 10px;
+  gap: 2px;
+}
+
+.header-switchers {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 /* Record Form */
 .record-form {
   display: flex;
