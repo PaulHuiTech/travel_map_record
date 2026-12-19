@@ -1,5 +1,6 @@
 import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -7,8 +8,8 @@ import { promisify } from 'node:util';
 
 const scryptAsync = promisify(scrypt);
 
-const PORT = 5174;
-const HOST = '127.0.0.1';
+const PORT = Number(process.env.PORT || 5174);
+const HOST = process.env.HOST || '127.0.0.1';
 const COOKIE_NAME = 'travel_session';
 const SESSION_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_BODY = 2_000_000;
@@ -16,6 +17,19 @@ const APP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 const STORE_DIR = path.join(APP_ROOT, 'data');
 const STORE_FILE = path.join(STORE_DIR, 'accounts.json');
 const RECORD_DIR = path.join(STORE_DIR, 'records');
+const DIST_DIR = path.join(APP_ROOT, 'dist');
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+  '.map': 'application/json; charset=utf-8',
+};
 
 let writeQueue = Promise.resolve();
 
@@ -230,6 +244,70 @@ function readBody(req) {
   });
 }
 
+function isInsideDist(filePath) {
+  const relative = path.relative(DIST_DIR, filePath);
+  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+}
+
+async function sendFile(req, res, filePath, cacheControl) {
+  const ext = path.extname(filePath).toLowerCase();
+  res.writeHead(200, {
+    'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+    'Cache-Control': cacheControl,
+  });
+  if (req.method === 'HEAD') {
+    res.end();
+    return;
+  }
+  createReadStream(filePath).pipe(res);
+}
+
+async function serveStatic(req, res, pathname) {
+  const indexPath = path.join(DIST_DIR, 'index.html');
+  try {
+    await stat(indexPath);
+  } catch {
+    return false;
+  }
+
+  let decoded = '/';
+  try {
+    decoded = decodeURIComponent(pathname || '/');
+  } catch {
+    res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Bad request');
+    return true;
+  }
+
+  const relative = decoded === '/' ? 'index.html' : decoded.replace(/^\/+/, '');
+  const filePath = path.resolve(DIST_DIR, relative);
+  if (!isInsideDist(filePath)) {
+    res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Forbidden');
+    return true;
+  }
+
+  try {
+    const info = await stat(filePath);
+    if (info.isFile()) {
+      const hashedAsset = relative.startsWith('assets/');
+      await sendFile(req, res, filePath, hashedAsset ? 'public, max-age=31536000, immutable' : 'no-cache');
+      return true;
+    }
+  } catch {
+    // Fall through to the single-page app entry when the path is a client route.
+  }
+
+  if (!path.extname(relative)) {
+    await sendFile(req, res, indexPath, 'no-cache');
+    return true;
+  }
+
+  res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+  res.end('Not found');
+  return true;
+}
+
 async function currentUser(req) {
   const store = await readStore();
   const token = parseCookies(req.headers.cookie)[COOKIE_NAME];
@@ -378,6 +456,19 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 200, { ok: true });
         return;
       }
+    }
+
+    if (url.pathname.startsWith('/api/')) {
+      sendJson(res, 404, { error: '接口不存在' });
+      return;
+    }
+
+    if (req.method === 'GET' || req.method === 'HEAD') {
+      const served = await serveStatic(req, res, url.pathname);
+      if (served) return;
+      res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('前端尚未构建。请先在电脑上运行 npm run build，再把 dist 目录复制到服务器。');
+      return;
     }
 
     sendJson(res, 404, { error: '接口不存在' });

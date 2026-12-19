@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "node scripts/dev-all.mjs",
     "server": "node server/index.mjs",
+    "start": "node scripts/start-home.mjs",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "fetch-map": "node scripts/fetch-map-data.mjs"
