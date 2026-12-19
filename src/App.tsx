@@ -22,16 +22,25 @@ import type {
   CityInfo,
   ColorStrategy,
   MapLevel,
+  MapScope,
   ProvinceInfo,
   SelectedRegion,
   TravelRecord,
+  WorldCountryInfo,
 } from './types';
 import { ChinaMap, type ChinaMapHandle } from './components/ChinaMap';
+import { WorldMap } from './components/WorldMap';
 import { RecordForm } from './components/RecordForm';
 import { RegionDetail } from './components/RegionDetail';
 import { RecordList } from './components/RecordList';
 import { FREQUENCY_STEPS } from './constants/colors';
+import { localizeWorldCityName } from './constants/worldCityNames';
 import { getRecordYear } from './utils/date';
+import {
+  CHINA_COUNTRY_CODE,
+  getRecordCountryCode,
+  isChinaRecord,
+} from './utils/records';
 import { AuthScreen } from './components/AuthScreen';
 import {
   ApiError,
@@ -61,7 +70,9 @@ export function App() {
   // GeoJSON & region catalog
   const [provincesGeo, setProvincesGeo] = useState<unknown>(null);
   const [citiesGeo, setCitiesGeo] = useState<unknown>(null);
+  const [worldGeo, setWorldGeo] = useState<unknown>(null);
   const [regions, setRegions] = useState<ProvinceInfo[]>([]);
+  const [worldCountries, setWorldCountries] = useState<WorldCountryInfo[]>([]);
   const [loadingMap, setLoadingMap] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -73,9 +84,11 @@ export function App() {
   const [records, setRecords] = useState<TravelRecord[]>([]);
 
   // Map view settings
+  const [mapScope, setMapScope] = useState<MapScope>('china');
   const [mapLevel, setMapLevel] = useState<MapLevel>('province');
   const [colorStrategy, setColorStrategy] = useState<ColorStrategy>('custom');
   const [showLabels, setShowLabels] = useState<boolean>(true);
+  const [showCityDots, setShowCityDots] = useState<boolean>(true);
   const [yearFilter, setYearFilter] = useState<string>('all');
 
   // UI state
@@ -164,23 +177,39 @@ export function App() {
     let cancelled = false;
     async function loadAll() {
       try {
-        const [pRes, cRes, rRes] = await Promise.all([
+        const [pRes, cRes, rRes, wRes, wrRes] = await Promise.all([
           fetch('/data/china-provinces.json'),
           fetch('/data/china-cities.json'),
           fetch('/data/regions.json'),
+          fetch('/data/world-countries.json'),
+          fetch('/data/world-regions.json'),
         ]);
-        if (!pRes.ok || !cRes.ok || !rRes.ok) {
+        if (!pRes.ok || !cRes.ok || !rRes.ok || !wRes.ok || !wrRes.ok) {
           throw new Error('地图数据加载失败，请确认 public/data 文件完整');
         }
-        const [pJson, cJson, rJson] = await Promise.all([
+        const [pJson, cJson, rJson, wJson, wrJson] = await Promise.all([
           pRes.json(),
           cRes.json(),
           rRes.json(),
+          wRes.json(),
+          wrRes.json(),
         ]);
         if (!cancelled) {
           setProvincesGeo(pJson);
           setCitiesGeo(cJson);
+          setWorldGeo(wJson);
           setRegions(rJson);
+          setWorldCountries(
+            (wrJson as WorldCountryInfo[]).map((country) => ({
+              ...country,
+              cities: country.cities.map((city) => {
+                const zh = localizeWorldCityName(country.code, city.nameEn || city.name);
+                return zh === city.name
+                  ? city
+                  : { ...city, name: zh, shortName: zh };
+              }),
+            }))
+          );
           setLoadingMap(false);
         }
       } catch (err) {
@@ -231,21 +260,48 @@ export function App() {
     return records.filter((r) => getRecordYear(r) === yearFilter);
   }, [records, yearFilter]);
 
+  const chinaRecords = useMemo(
+    () => filteredRecords.filter(isChinaRecord),
+    [filteredRecords]
+  );
+
   const stats = useMemo(() => {
+    if (mapScope === 'world') {
+      const countrySet = new Set<string>();
+      const citySet = new Set<string>();
+      for (const r of filteredRecords) {
+        const countryCode = getRecordCountryCode(r);
+        if (countryCode) countrySet.add(countryCode);
+        citySet.add(r.cityCode);
+      }
+      const worldCityTotal = worldCountries.reduce((sum, country) => sum + country.cities.length, 0);
+      return {
+        primaryLabel: '已点亮国家',
+        primaryValue: countrySet.size,
+        primaryTotal: worldCountries.length || 239,
+        cityLabel: '已点亮市',
+        visitedCities: citySet.size,
+        totalCities: worldCityTotal || totalCities || 370,
+        tripCount: filteredRecords.length,
+      };
+    }
+
     const provSet = new Set<string>();
     const citySet = new Set<string>();
-    for (const r of filteredRecords) {
+    for (const r of chinaRecords) {
       provSet.add(r.provinceCode);
       citySet.add(r.cityCode);
     }
     return {
-      visitedProvinces: provSet.size,
-      totalProvinces: regions.length || 34,
+      primaryLabel: '已点亮省',
+      primaryValue: provSet.size,
+      primaryTotal: regions.length || 34,
+      cityLabel: '已点亮市',
       visitedCities: citySet.size,
       totalCities: totalCities || 370,
-      tripCount: filteredRecords.length,
+      tripCount: chinaRecords.length,
     };
-  }, [filteredRecords, regions.length, totalCities]);
+  }, [mapScope, filteredRecords, chinaRecords, regions.length, totalCities, worldCountries]);
 
   const handleSelectRegion = useCallback((region: SelectedRegion) => {
     setSelectedRegion(region);
@@ -274,9 +330,36 @@ export function App() {
         setRecords((prev) => [newRec, ...prev]);
         showToast(`已点亮 ${payload.cityName || payload.provinceName}`);
 
+        if (payload.scope === 'world') {
+          const country = worldCountries.find((item) => item.code === payload.countryCode);
+          const city = country?.cities.find((item) => item.code === payload.cityCode);
+          setSelectedRegion({
+            level: mapScope === 'world' ? 'country' : 'city',
+            code: mapScope === 'world' ? (country?.code ?? payload.countryCode ?? '') : (city?.code ?? payload.cityCode),
+            name: mapScope === 'world' ? (country?.name ?? payload.countryName ?? '') : (city?.name ?? payload.cityName),
+            provinceCode: payload.provinceCode,
+            provinceName: payload.provinceName,
+            countryCode: payload.countryCode,
+            countryName: payload.countryName,
+            center: city?.center ?? country?.center ?? null,
+          });
+          return;
+        }
+
         const prov = provinceMap.get(payload.provinceCode);
         const city = cityMap.get(payload.cityCode);
-        if (mapLevel === 'province') {
+        if (mapScope === 'world') {
+          setSelectedRegion({
+            level: 'country',
+            code: CHINA_COUNTRY_CODE,
+            name: '中国',
+            provinceCode: payload.provinceCode,
+            provinceName: payload.provinceName,
+            countryCode: CHINA_COUNTRY_CODE,
+            countryName: '中国',
+            center: city?.center ?? [104.2, 35.8],
+          });
+        } else if (mapLevel === 'province') {
           setSelectedRegion({
             level: 'province',
             code: payload.provinceCode,
@@ -297,7 +380,7 @@ export function App() {
         }
       }
     },
-    [mapLevel, provinceMap, cityMap, showToast]
+    [mapScope, mapLevel, provinceMap, cityMap, worldCountries, showToast]
   );
 
   const handleDeleteRecord = useCallback(
@@ -319,11 +402,40 @@ export function App() {
 
   const handleLocateRecord = useCallback(
     (record: TravelRecord) => {
+      if (!isChinaRecord(record)) {
+        const country = worldCountries.find((item) => item.code === record.countryCode);
+        const city = country?.cities.find((item) => item.code === record.cityCode);
+        const center = city?.center ?? country?.center ?? null;
+        const scopeChanged = mapScope !== 'world';
+        if (scopeChanged) setMapScope('world');
+        setSelectedRegion({
+          level: 'city',
+          code: city?.code ?? record.cityCode,
+          name: city?.name ?? record.cityName,
+          provinceCode: record.provinceCode,
+          provinceName: record.provinceName,
+          countryCode: record.countryCode,
+          countryName: record.countryName,
+          center,
+        });
+        if (center) {
+          const focusZoom = 3.6;
+          if (scopeChanged) {
+            setTimeout(() => mapRef.current?.focusRegion(center, focusZoom), 120);
+          } else {
+            mapRef.current?.focusRegion(center, focusZoom);
+          }
+        }
+        return;
+      }
+
       const prov = provinceMap.get(record.provinceCode);
       const city = cityMap.get(record.cityCode);
       const center = city?.center ?? prov?.center ?? null;
 
+      const scopeChanged = mapScope !== 'china';
       const levelChanged = mapLevel !== 'city';
+      if (scopeChanged) setMapScope('china');
       if (levelChanged) {
         setMapLevel('city');
       }
@@ -334,29 +446,37 @@ export function App() {
         name: city?.name ?? record.cityName,
         provinceCode: record.provinceCode,
         provinceName: record.provinceName,
+        countryCode: CHINA_COUNTRY_CODE,
+        countryName: '中国',
         center,
       });
 
       if (center) {
         const focusZoom = 4.2;
-        if (levelChanged) {
+        if (scopeChanged || levelChanged) {
           setTimeout(() => mapRef.current?.focusRegion(center, focusZoom), 120);
         } else {
           mapRef.current?.focusRegion(center, focusZoom);
         }
       }
     },
-    [mapLevel, provinceMap, cityMap]
+    [mapScope, mapLevel, provinceMap, cityMap, worldCountries]
   );
 
   const handleSwitchToCityForSelectedProvince = useCallback(() => {
     if (!selectedRegion) return;
+    if (mapScope === 'world') {
+      setMapScope('china');
+      setMapLevel('province');
+      setTimeout(() => mapRef.current?.resetView(), 120);
+      return;
+    }
     const prov = provinceMap.get(selectedRegion.provinceCode);
     setMapLevel('city');
     if (prov?.center) {
       setTimeout(() => mapRef.current?.focusRegion(prov.center!, 3.2), 120);
     }
-  }, [selectedRegion, provinceMap]);
+  }, [mapScope, selectedRegion, provinceMap]);
 
   const handleLoadSamples = useCallback(() => {
     const samples = createSampleRecords();
@@ -475,58 +595,89 @@ export function App() {
             </div>
             <div>
               <h1 className="brand-title">行迹</h1>
-              <span className="brand-subtitle">中国旅行足迹地图</span>
+              <span className="brand-subtitle">旅行足迹地图</span>
             </div>
           </div>
 
-          <div className="mode-switcher" role="tablist" aria-label="标色级别切换">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mapLevel === 'province'}
-              className={`mode-btn ${mapLevel === 'province' ? 'active' : ''}`}
-              onClick={() => {
-                setMapLevel('province');
-                if (selectedRegion?.level === 'city') {
-                  const p = provinceMap.get(selectedRegion.provinceCode);
-                  if (p) {
-                    setSelectedRegion({
-                      level: 'province',
-                      code: p.code,
-                      name: p.name,
-                      provinceCode: p.code,
-                      provinceName: p.name,
-                      center: p.center,
-                    });
-                  }
-                }
-              }}
-            >
-              <Layers size={14} />
-              <span>按省标色</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mapLevel === 'city'}
-              className={`mode-btn ${mapLevel === 'city' ? 'active' : ''}`}
-              onClick={() => setMapLevel('city')}
-            >
-              <Layers size={14} />
-              <span>按市标色</span>
-            </button>
+          <div className="header-switchers">
+            <div className="scope-switcher" role="tablist" aria-label="地图范围切换">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mapScope === 'china'}
+                className={`mode-btn ${mapScope === 'china' ? 'active' : ''}`}
+                onClick={() => {
+                  setMapScope('china');
+                  setSelectedRegion(null);
+                }}
+              >
+                <span>中国</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mapScope === 'world'}
+                className={`mode-btn ${mapScope === 'world' ? 'active' : ''}`}
+                onClick={() => {
+                  setMapScope('world');
+                  setSelectedRegion(null);
+                }}
+              >
+                <span>世界</span>
+              </button>
+            </div>
+
+            {mapScope === 'china' && (
+              <div className="mode-switcher" role="tablist" aria-label="标色级别切换">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={mapLevel === 'province'}
+                  className={`mode-btn ${mapLevel === 'province' ? 'active' : ''}`}
+                  onClick={() => {
+                    setMapLevel('province');
+                    if (selectedRegion?.level === 'city') {
+                      const p = provinceMap.get(selectedRegion.provinceCode);
+                      if (p) {
+                        setSelectedRegion({
+                          level: 'province',
+                          code: p.code,
+                          name: p.name,
+                          provinceCode: p.code,
+                          provinceName: p.name,
+                          center: p.center,
+                        });
+                      }
+                    }
+                  }}
+                >
+                  <Layers size={14} />
+                  <span>按省标色</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={mapLevel === 'city'}
+                  className={`mode-btn ${mapLevel === 'city' ? 'active' : ''}`}
+                  onClick={() => setMapLevel('city')}
+                >
+                  <Layers size={14} />
+                  <span>按市标色</span>
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="stats-group">
             <div className="stat-pill">
-              <span className="stat-label">已点亮省</span>
+              <span className="stat-label">{stats.primaryLabel}</span>
               <span className="stat-value">
-                {stats.visitedProvinces}
-                <small>/{stats.totalProvinces}</small>
+                {stats.primaryValue}
+                <small>/{stats.primaryTotal}</small>
               </span>
             </div>
             <div className="stat-pill">
-              <span className="stat-label">已点亮市</span>
+              <span className="stat-label">{stats.cityLabel}</span>
               <span className="stat-value">
                 {stats.visitedCities}
                 <small>/{stats.totalCities}</small>
@@ -580,25 +731,41 @@ export function App() {
         {loadingMap ? (
           <div className="map-status-overlay">
             <div className="spinner" />
-            <p>正在加载中国省市地图数据...</p>
+            <p>正在加载地图数据...</p>
           </div>
         ) : loadError ? (
           <div className="map-status-overlay error">
             <p>{loadError}</p>
           </div>
         ) : (
-          <ChinaMap
-            ref={mapRef}
-            mapLevel={mapLevel}
-            colorStrategy={colorStrategy}
-            showLabels={showLabels}
-            provincesGeo={provincesGeo}
-            citiesGeo={citiesGeo}
-            regions={regions}
-            records={filteredRecords}
-            selectedRegion={selectedRegion}
-            onSelectRegion={handleSelectRegion}
-          />
+          mapScope === 'world' ? (
+            <WorldMap
+              ref={mapRef}
+              colorStrategy={colorStrategy}
+              showLabels={showLabels}
+              showCityDots={showCityDots}
+              worldGeo={worldGeo}
+              countries={worldCountries}
+              chinaCities={cityMap}
+              records={filteredRecords}
+              selectedRegion={selectedRegion}
+              onSelectRegion={handleSelectRegion}
+            />
+          ) : (
+            <ChinaMap
+              ref={mapRef}
+              mapLevel={mapLevel}
+              colorStrategy={colorStrategy}
+              showLabels={showLabels}
+              showCityDots={showCityDots}
+              provincesGeo={provincesGeo}
+              citiesGeo={citiesGeo}
+              regions={regions}
+              records={chinaRecords}
+              selectedRegion={selectedRegion}
+              onSelectRegion={handleSelectRegion}
+            />
+          )
         )}
 
         {/* Bottom-Left Floating Legend & Year Filter */}
@@ -672,8 +839,15 @@ export function App() {
             </div>
           )}
 
-          {mapLevel === 'province' && colorStrategy === 'custom' && (
-            <div className="legend-sync-note">省的颜色会按下属已点亮城市自动同步</div>
+          {(mapScope === 'world' || mapLevel === 'province') && (
+            <label className="coverage-toggle">
+              <input
+                type="checkbox"
+                checked={showCityDots}
+                onChange={(e) => setShowCityDots(e.target.checked)}
+              />
+              <span>显示已点亮城市的圆点</span>
+            </label>
           )}
         </div>
 
@@ -699,7 +873,7 @@ export function App() {
             type="button"
             className="map-ctrl-btn"
             onClick={() => mapRef.current?.resetView()}
-            title="重置全国视角"
+            title={mapScope === 'world' ? '重置世界视角' : '重置全国视角'}
           >
             <RotateCcw size={15} />
           </button>
@@ -717,7 +891,7 @@ export function App() {
             className="map-ctrl-btn"
             onClick={() => {
               mapRef.current?.exportPng(
-                `行迹足迹-${mapLevel === 'province' ? '省级' : '市级'}-${new Date().toISOString().slice(0, 10)}.png`
+                `行迹足迹-${mapScope === 'world' ? '世界' : mapLevel === 'province' ? '省级' : '市级'}-${new Date().toISOString().slice(0, 10)}.png`
               );
               showToast('足迹地图已导出为 PNG 图片');
             }}
@@ -756,7 +930,7 @@ export function App() {
               {records.length === 0 && !selectedRegion && !editingRecord && (
                 <div className="welcome-tip">
                   <p>
-                    点击左侧地图上的任意地区即可按<strong>城市</strong>录入足迹，显示标色时可随时切换按省或按市查看：
+                    点击左侧地图上的任意地区即可按<strong>城市</strong>录入足迹。可切换中国/世界地图；中国地点会自动带到世界地图上：
                   </p>
                   <button
                     type="button"
@@ -772,6 +946,7 @@ export function App() {
               {selectedRegion && !editingRecord && (
                 <RegionDetail
                   region={selectedRegion}
+                  mapScope={mapScope}
                   mapLevel={mapLevel}
                   records={filteredRecords}
                   onClose={() => setSelectedRegion(null)}
@@ -782,7 +957,9 @@ export function App() {
               )}
 
               <RecordForm
+                mapScope={mapScope}
                 regions={regions}
+                worldCountries={worldCountries}
                 prefillRegion={selectedRegion}
                 editingRecord={editingRecord}
                 onSave={handleSaveRecord}

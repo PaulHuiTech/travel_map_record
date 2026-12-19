@@ -29,18 +29,27 @@ export function dismissLegacyFor(userId: string): void {
 export function isValidRecord(item: unknown): item is TravelRecord {
   if (!item || typeof item !== 'object') return false;
   const r = item as Record<string, unknown>;
-  return (
-    typeof r.id === 'string' &&
-    r.level === 'city' &&
-    typeof r.provinceCode === 'string' &&
-    typeof r.provinceName === 'string' &&
+  const cityOk =
     typeof r.cityCode === 'string' &&
     r.cityCode.length > 0 &&
     typeof r.cityName === 'string' &&
-    r.cityName.length > 0 &&
+    r.cityName.length > 0;
+  const baseOk =
+    typeof r.id === 'string' &&
+    r.level === 'city' &&
     typeof r.visitDate === 'string' &&
-    typeof r.color === 'string'
-  );
+    typeof r.color === 'string' &&
+    cityOk;
+  if (!baseOk) return false;
+  if (r.scope === 'world') {
+    return (
+      typeof r.countryCode === 'string' &&
+      r.countryCode.length > 0 &&
+      typeof r.countryName === 'string' &&
+      r.countryName.length > 0
+    );
+  }
+  return typeof r.provinceCode === 'string' && typeof r.provinceName === 'string';
 }
 
 export function exportRecordsToJson(records: TravelRecord[], ownerName?: string): void {
@@ -70,11 +79,14 @@ export function parseImportedRecords(text: string): TravelRecord[] {
   }
   const valid = list.filter(isValidRecord).map((r) => ({
     ...r,
+    scope: (r.scope === 'world' ? 'world' : 'china') as 'china' | 'world',
+    provinceCode: r.provinceCode || r.countryCode || '',
+    provinceName: r.provinceName || r.countryName || '',
     datePrecision: r.datePrecision ?? (r.visitDate.length === 7 ? 'month' : 'day'),
     createdAt: typeof r.createdAt === 'number' ? r.createdAt : Date.now(),
   }));
   if (valid.length === 0 && list.length > 0) {
-    throw new Error('导入的记录格式无效（仅支持市级足迹记录）');
+    throw new Error('导入的记录格式无效（仅支持城市级足迹记录）');
   }
   return valid;
 }
@@ -178,6 +190,40 @@ export function createSampleRecords(): TravelRecord[] {
       color: '#8b5cf6',
       note: '冬日避寒，鼓浪屿与环岛路吹海风',
       createdAt: now - 7000,
+    },
+    {
+      id: 'sample-8',
+      level: 'city',
+      scope: 'world',
+      countryCode: 'JPN',
+      countryName: '日本',
+      provinceCode: 'JPN',
+      provinceName: '日本',
+      cityCode: 'W-1159151609',
+      cityName: '东京',
+      visitDate: '2025-03-28',
+      endDate: '2025-04-02',
+      datePrecision: 'day',
+      color: '#ec4899',
+      note: '樱花季的上野公园与浅草寺',
+      createdAt: now - 8000,
+    },
+    {
+      id: 'sample-9',
+      level: 'city',
+      scope: 'world',
+      countryCode: 'FRA',
+      countryName: '法国',
+      provinceCode: 'FRA',
+      provinceName: '法国',
+      cityCode: 'W-1159151613',
+      cityName: '巴黎',
+      visitDate: '2024-06-12',
+      endDate: '2024-06-16',
+      datePrecision: 'day',
+      color: '#3b82f6',
+      note: '塞纳河夜游，卢浮宫待了一整天',
+      createdAt: now - 9000,
     },
   ];
 }
